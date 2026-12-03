@@ -119,7 +119,7 @@ void LangBarButton::setIcon(HICON icon) {
 }
 
 void LangBarButton::setIcon(UINT iconId) {
-    HICON icon = ::LoadIconW(textService_->imeModule()->hInstance(), (LPCTSTR)iconId);
+    HICON icon = ::LoadIconW(textService_->imeModule()->hInstance(), MAKEINTRESOURCEW(iconId));
     setIcon(icon);
 }
 

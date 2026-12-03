@@ -856,7 +856,7 @@ void CandidateWindow::paint(HDC hDC, const RECT& clientRect) {
     int col = 0;
     int x = margin_, y = headerHeight > 0 ? headerHeight + textMargin_ : margin_;
     int columnsPerRow = max(1, effectiveCandPerRow_);
-    for(int i = 0, n = items_.size(); i < n; ++i) {
+    for(int i = 0, n = static_cast<int>(items_.size()); i < n; ++i) {
         paintItem(hDC, i, x, y);
         ++col; // go to next column
         if(col >= columnsPerRow) {
@@ -888,7 +888,7 @@ void CandidateWindow::recalculateSize() {
     ::GetTextMetrics(hDC, &textMetrics);
     int fontLineHeight = textMetrics.tmHeight + textMetrics.tmExternalLeading;
     vector<wstring>::const_iterator it;
-    for(int i = 0, n = items_.size(); i < n; ++i) {
+    for(int i = 0, n = static_cast<int>(items_.size()); i < n; ++i) {
         SIZE selKeySize;
         int lineHeight = 0;
         // the selection key
@@ -905,7 +905,7 @@ void CandidateWindow::recalculateSize() {
             candidateSize = cachedSize->second;
         }
         else {
-            ::GetTextExtentPoint32W(hDC, item.c_str(), item.length(), &candidateSize);
+            ::GetTextExtentPoint32W(hDC, item.c_str(), static_cast<int>(item.length()), &candidateSize);
             if (textSizeCache_.size() >= 4096)
                 textSizeCache_.clear();
             textSizeCache_.emplace(item, candidateSize);
