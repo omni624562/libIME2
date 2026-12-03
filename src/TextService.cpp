@@ -44,6 +44,7 @@ TextService::TextService(ImeModule* module):
     filterDownWParam_(0),
     filterDownLParam_(0),
     filterDownResult_(false),
+    filterKeyContext_(nullptr),
     filterUpCacheValid_(false),
     filterUpWParam_(0),
     filterUpLParam_(0),
@@ -746,7 +747,9 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext *pContext, WPARAM wParam, LPA
         }
         else {
             KeyEvent keyEvent(WM_KEYDOWN, wParam, lParam);
+            filterKeyContext_ = pContext;
             bool result = filterKeyDown(keyEvent);
+            filterKeyContext_ = nullptr;
             *pfEaten = (BOOL)result;
             filterDownWParam_ = wParam;
             filterDownLParam_ = lParam;
@@ -757,6 +760,7 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext *pContext, WPARAM wParam, LPA
     catch (...) {
         *pfEaten = FALSE;
         filterDownCacheValid_ = false;
+        filterKeyContext_ = nullptr;
     }
     return S_OK;
 }
@@ -777,7 +781,9 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext *pContext, WPARAM wParam, LPARAM 
             }
             else {
                 KeyEvent keyEvent(WM_KEYDOWN, wParam, lParam);
+                filterKeyContext_ = pContext;
                 eaten = filterKeyDown(keyEvent);
+                filterKeyContext_ = nullptr;
             }
             filterDownCacheValid_ = false;
             *pfEaten = (BOOL)eaten;
@@ -810,8 +816,25 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext *pContext, WPARAM wParam, LPARAM 
     catch (...) {
         *pfEaten = FALSE;
         filterDownCacheValid_ = false;
+        filterKeyContext_ = nullptr;
     }
     return S_OK;
+}
+
+bool TextService::runFilterKeyEditSession(std::function<void(EditSession*)> callback) {
+    if (!filterKeyContext_)
+        return false;
+    bool ran = false;
+    HRESULT sessionResult = E_FAIL;
+    auto session = ComPtr<EditSession>::make(
+        filterKeyContext_,
+        [&](EditSession* session, TfEditCookie cookie) {
+            ran = true;
+            callback(session);
+        }
+    );
+    filterKeyContext_->RequestEditSession(clientId_, session, TF_ES_SYNC|TF_ES_READWRITE, &sessionResult);
+    return ran;
 }
 
 STDMETHODIMP TextService::OnTestKeyUp(ITfContext *pContext, WPARAM wParam, LPARAM lParam, BOOL *pfEaten) {

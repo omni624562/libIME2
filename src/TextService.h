@@ -107,6 +107,16 @@ public:
         return (activateFlags_ & TF_TMF_UIELEMENTENABLEDONLY) != 0;
     }
 
+    // During filterKeyDown(): runs callback in a synchronous read/write edit
+    // session of the context whose key is being filtered; returns whether it ran.
+    // For a key that goes to the application (filterKeyDown() returns false) but
+    // whose composition has to be committed first, e.g. Ctrl+V while composing:
+    // the application must not get the key with the composition still there (it
+    // pastes over it or ends it), and a key filterKeyDown() has called eaten
+    // cannot be handed back later (CUAS turns it into VK_PROCESSKEY even when
+    // onKeyDown() returns false).
+    bool runFilterKeyEditSession(std::function<void(EditSession*)> callback);
+
     // is in console mode
     bool isConsole() const {
         return (activateFlags_ & TF_TMF_CONSOLE) != 0;
@@ -280,6 +290,9 @@ private:
     WPARAM filterDownWParam_;
     LPARAM filterDownLParam_;
     bool filterDownResult_;
+    // the context of the key filterKeyDown() is filtering, null otherwise
+    // (runFilterKeyEditSession)
+    ITfContext* filterKeyContext_;
 
     bool filterUpCacheValid_;
     WPARAM filterUpWParam_;
