@@ -61,8 +61,13 @@ LRESULT Window::_wndProc(HWND hwnd , UINT msg, WPARAM wp , LPARAM lp) {
     // we do SetWindowLongPtr() only after CreateWindow().
     if(window) {
         LRESULT result = window->wndProc(msg, wp, lp);
-        if(msg == WM_NCDESTROY)
+        if(msg == WM_NCDESTROY) {
             hwndMap_.erase(hwnd);
+            // destroyed by Windows (with its owner window) rather than by destroy():
+            // forget the handle, which Windows may give to another window, so that
+            // hwnd() tells the window is gone and the destructor destroys nothing
+            window->hwnd_ = NULL;
+        }
         return result;
     }
     return ::DefWindowProc(hwnd, msg, wp, lp);
