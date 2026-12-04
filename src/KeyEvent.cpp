@@ -23,7 +23,7 @@ namespace Ime {
 
 KeyEvent::KeyEvent(UINT type, WPARAM wp, LPARAM lp):
     type_(type),
-    keyCode_(wp),
+    keyCode_(static_cast<UINT>(wp)),
     lParam_(lp) {
 
     if(!::GetKeyboardState(keyStates_)) // get state of all keys

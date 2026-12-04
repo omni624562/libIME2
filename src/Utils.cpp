@@ -44,10 +44,10 @@ std::string utf16ToUtf8(const wchar_t* wtext) {
 }
 
 std::wstring tradToSimpChinese(const std::wstring& trad) {
-    int len = ::LCMapStringW(0x0404, LCMAP_SIMPLIFIED_CHINESE, trad.c_str(), trad.length(), NULL, 0);
+    int len = ::LCMapStringW(0x0404, LCMAP_SIMPLIFIED_CHINESE, trad.c_str(), static_cast<int>(trad.length()), NULL, 0);
     std::wstring simp;
     simp.resize(len);
-    if(::LCMapStringW(0x0404, LCMAP_SIMPLIFIED_CHINESE, trad.c_str(), trad.length(), &simp[0], len))
+    if(::LCMapStringW(0x0404, LCMAP_SIMPLIFIED_CHINESE, trad.c_str(), static_cast<int>(trad.length()), &simp[0], len))
         return simp;
     return trad;
 }

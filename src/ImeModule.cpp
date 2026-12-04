@@ -134,8 +134,8 @@ HRESULT ImeModule::registerLangProfiles(LangProfileInfo* langs, int langsCount) 
                 if (lcid != 0) {
                     LANGID langId = LANGIDFROMLCID(lcid);
                     if (inputProcessProfiles->AddLanguageProfile(textServiceClsid_, langId, lang.profileGuid,
-                        lang.name.c_str(), lang.name.length(), lang.iconFile.empty() ? NULL : lang.iconFile.c_str(),
-                        lang.iconFile.length(), lang.iconIndex) != S_OK) {
+                        lang.name.c_str(), static_cast<ULONG>(lang.name.length()), lang.iconFile.empty() ? NULL : lang.iconFile.c_str(),
+                        static_cast<ULONG>(lang.iconFile.length()), lang.iconIndex) != S_OK) {
                         return E_FAIL;
                     }
                 }
@@ -250,7 +250,7 @@ HRESULT ImeModule::registerServer(wchar_t* imeName, LangProfileInfo* langs, int 
     HKEY hkey = NULL;
     if(::RegCreateKeyExW(HKEY_CLASSES_ROOT, regPath.c_str(), 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hkey, NULL) == ERROR_SUCCESS) {
         // write name of our IME
-        ::RegSetValueExW(hkey, NULL, 0, REG_SZ, (BYTE*)imeName, sizeof(wchar_t) * (wcslen(imeName) + 1));
+        ::RegSetValueExW(hkey, NULL, 0, REG_SZ, (BYTE*)imeName, static_cast<DWORD>(sizeof(wchar_t) * (wcslen(imeName) + 1)));
 
         HKEY inProcServer32Key;
         if(::RegCreateKeyExW(hkey, L"InprocServer32", 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &inProcServer32Key, NULL) == ERROR_SUCCESS) {
