@@ -282,6 +282,12 @@ public:
     void resetStableWidth();
     void setMaxWidth(bool wrapToMaxWidth, int maxWidth);
 
+    // Column layout. 0 (the default): every column is as wide as the widest
+    // candidate. n > 0: each column is as wide as its own widest candidate but
+    // at least n CJK characters, and the window always spans candPerRow
+    // columns, so a short list keeps the width of a full one.
+    void setMinCellChars(int chars);
+
     // the grown stable width, so callers can carry it across window recreation
     int stableWidthPx() const {
         return stableWidthPx_;
@@ -297,6 +303,10 @@ protected:
     void onPaint(WPARAM wp, LPARAM lp);
     void paintItem(HDC hDC, int i, int x, int y);
     void itemRect(int i, RECT& rect);
+    // text width of column col (all columns share textWidth_ unless
+    // minCellChars_ is set)
+    int columnTextWidth(int col) const;
+    int columnLeft(int col) const;
     int headerHeight(HDC hDC) const;
     int modernCandidateRowHeight() const;
     HFONT scaledKeyFont();
@@ -330,6 +340,10 @@ private:
 
     int selKeyWidth_;
     int textWidth_;
+    int minCellChars_;
+    int minCellTextWidth_; // minCellChars_ CJK characters in the current font
+    std::vector<int> itemTextWidths_; // per item, measured by recalculateSize()
+    std::vector<int> columnTextWidths_; // per column, when minCellChars_ > 0
     int itemHeight_;
     int candPerRow_;
     int effectiveCandPerRow_;

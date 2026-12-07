@@ -290,4 +290,57 @@ TEST_F(CandidateWindowRenderTest, HighContrastFollowsSystemSetting) {
     EXPECT_EQ(window->highContrast(), (hc.dwFlags & HCF_HIGHCONTRASTON) != 0);
 }
 
+// Width of a word-first window like 大易's, 6 per row, with these candidates.
+static int listWidth(HFONT font, int minCellChars, std::initializer_list<const wchar_t*> items,
+                     int maxWidth = 0) {
+    WindowPtr window(new Ime::CandidateWindow(nullptr, nullptr));
+    window->setFont(font);
+    window->setCandPerRow(6);
+    window->setSpacing(6, 4, 6);
+    window->setKeyStyle(Ime::CandidateWindow::KeyStyleWordFirst);
+    window->setMinCellChars(minCellChars);
+    if (maxWidth > 0)
+        window->setMaxWidth(true, maxWidth);
+    const wchar_t keys[] = L"-'[]\\/";
+    int i = 0;
+    for (const wchar_t* item : items)
+        window->add(item, keys[i++]);
+    window->setHeader(L"大易");
+    window->recalculateSize();
+    RECT rc;
+    ::GetClientRect(window->hwnd(), &rc);
+    return rc.right - rc.left;
+}
+
+// A short list is as wide as a full one: the window does not jump between
+// 3 and 6 candidates.
+TEST_F(CandidateWindowRenderTest, MinCellCharsKeepsTheWidthOfAFullRow) {
+    int full = listWidth(font_, 1, { L"樣", L"麼", L"裡", L"就", L"般", L"兒" });
+    EXPECT_EQ(listWidth(font_, 1, { L"可", L"事", L"哥" }), full);
+    EXPECT_EQ(listWidth(font_, 1, { L"可" }), full);
+    // the old layout shrinks
+    EXPECT_LT(listWidth(font_, 0, { L"可", L"事", L"哥" }), full);
+    // two characters per cell is wider still
+    EXPECT_GT(listWidth(font_, 2, { L"可" }), full);
+}
+
+// A long candidate widens only its own column.
+TEST_F(CandidateWindowRenderTest, MinCellCharsWidensOnlyTheLongCandidatesColumn) {
+    int full = listWidth(font_, 1, { L"否", L"以", L"非", L"故", L"非", L"是" });
+    int oneLong = listWidth(font_, 1, { L"否", L"以", L"非", L"故", L"非曲直", L"是" });
+    int twoLong = listWidth(font_, 1, { L"否", L"以", L"非", L"故", L"非曲直", L"是非非" });
+    EXPECT_GT(oneLong, full);
+    EXPECT_EQ(twoLong - oneLong, oneLong - full);
+    // every column used to widen
+    int uniform = listWidth(font_, 0, { L"否", L"以", L"非", L"故", L"非曲直", L"是非非" });
+    EXPECT_GT(uniform, twoLong);
+}
+
+// Over the maximum width a column moves to the next row.
+TEST_F(CandidateWindowRenderTest, MinCellCharsWrapsAtTheMaximumWidth) {
+    int full = listWidth(font_, 1, { L"否", L"以", L"非", L"故", L"非曲直", L"是非非" });
+    int capped = listWidth(font_, 1, { L"否", L"以", L"非", L"故", L"非曲直", L"是非非" }, full - 1);
+    EXPECT_LT(capped, full);
+}
+
 }  // namespace
