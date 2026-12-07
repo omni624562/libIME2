@@ -210,6 +210,8 @@ CandidateWindow::CandidateWindow(TextService* service, EditSession* session):
     candPerRow_(1),
     effectiveCandPerRow_(1),
     textWidth_(0),
+    minCellChars_(0),
+    minCellTextWidth_(0),
     itemHeight_(0),
     currentSel_(0),
     hasResult_(false),
@@ -865,7 +867,7 @@ void CandidateWindow::paint(HDC hDC, const RECT& clientRect) {
             y += modernCandidateRowHeight() + rowSpacing_;
         }
         else {
-            x += colSpacing_ + selKeyWidth_ + textWidth_ + modernCandidateExtraWidth(keyStyle_, textMargin_);
+            x = columnLeft(col);
         }
     }
     SelectObject(hDC, oldFont);
@@ -882,6 +884,8 @@ void CandidateWindow::recalculateSize() {
     selKeyWidth_ = 0;
     textWidth_ = 0;
     itemHeight_ = 0;
+    itemTextWidths_.assign(items_.size(), 0);
+    columnTextWidths_.clear();
 
     HGDIOBJ oldFont = ::SelectObject(hDC, font_);
     TEXTMETRIC textMetrics;
@@ -910,6 +914,7 @@ void CandidateWindow::recalculateSize() {
                 textSizeCache_.clear();
             textSizeCache_.emplace(item, candidateSize);
         }
+        itemTextWidths_[i] = candidateSize.cx;
         if(candidateSize.cx > textWidth_)
             textWidth_ = candidateSize.cx;
         int itemHeight = max(candidateSize.cy, selKeySize.cy);
@@ -952,6 +957,14 @@ void CandidateWindow::recalculateSize() {
         messageHeight = max(static_cast<int>(messageSize.cy), fontLineHeight);
     }
 
+    minCellTextWidth_ = 0;
+    if (minCellChars_ > 0) {
+        std::wstring cell(minCellChars_, L'中'); // 中
+        SIZE cellSize;
+        if (::GetTextExtentPoint32W(hDC, cell.c_str(), (int)cell.length(), &cellSize))
+            minCellTextWidth_ = cellSize.cx;
+    }
+
     ::SelectObject(hDC, oldFont);
     ::ReleaseDC(hwnd(), hDC);
 
@@ -970,6 +983,26 @@ void CandidateWindow::recalculateSize() {
         int maxColumns = (contentLimit + colSpacing_) / (itemStride + colSpacing_);
         effectiveCandPerRow = max(1, min(effectiveCandPerRow, maxColumns));
     }
+    int columnsWidth = 0; // all columns and the spacing between them, minCellChars_ > 0 only
+    if (minCellChars_ > 0 && !items_.empty()) {
+        // each column as wide as its own widest candidate (at least
+        // minCellChars_ characters); drop a column while the row is wider
+        // than the maximum width
+        int contentLimit = wrapToMaxWidth_ && maxWidth_ > 0 ? max(1, maxWidth_ - margin_ * 2) : 0;
+        for (int columns = max(1, candPerRow_); columns >= 1; --columns) {
+            columnTextWidths_.assign(columns, minCellTextWidth_);
+            for (int i = 0, n = (int)items_.size(); i < n; ++i) {
+                int& w = columnTextWidths_[i % columns];
+                w = max(w, itemTextWidths_[i]);
+            }
+            columnsWidth = colSpacing_ * (columns - 1);
+            for (int w : columnTextWidths_)
+                columnsWidth += selKeyWidth_ + w + extraItemPadding;
+            effectiveCandPerRow = columns;
+            if (contentLimit == 0 || columnsWidth <= contentLimit)
+                break;
+        }
+    }
     effectiveCandPerRow_ = effectiveCandPerRow;
 
     if (!message_.empty()) {
@@ -984,10 +1017,15 @@ void CandidateWindow::recalculateSize() {
         height = headerHeight > 0 ? topPadding + modernRowHeight + bottomPadding : margin_ * 2;
     }
     else {
-        int columnCount = min((int)items_.size(), effectiveCandPerRow_);
-        width = columnCount * itemStride;
-        width += colSpacing_ * (columnCount - 1);
-        width += margin_ * 2;
+        if (minCellChars_ > 0) {
+            width = columnsWidth + margin_ * 2;
+        }
+        else {
+            int columnCount = min((int)items_.size(), effectiveCandPerRow_);
+            width = columnCount * itemStride;
+            width += colSpacing_ * (columnCount - 1);
+            width += margin_ * 2;
+        }
         width = max(width, headerWidth + margin_ * 2);
         int rowCount = (int)items_.size() / effectiveCandPerRow_;
         if(items_.size() % effectiveCandPerRow_)
@@ -1012,6 +1050,16 @@ void CandidateWindow::recalculateSize() {
     }
     resize(width, height);
     applyCandidateWindowRegion(hwnd_, width, height, borderRadius_);
+}
+
+void CandidateWindow::setMinCellChars(int chars) {
+    chars = max(0, min(chars, 8));
+    if (minCellChars_ == chars)
+        return;
+    minCellChars_ = chars;
+    stableWidthPx_ = 0;
+    recalculateSize();
+    refresh();
 }
 
 void CandidateWindow::setCandPerRow(int n) {
@@ -1200,7 +1248,10 @@ void CandidateWindow::paintItem(HDC hDC, int i,  int x, int y) {
     RECT textRc = { keyRc.right + textGap, itemRc.top, itemRc.right - textMargin_, itemRc.bottom };
     if (wordFirst) {
         textRc.left = itemRc.left + textMargin_;
-        textRc.right = min(itemRc.right - textMargin_ - selKeyWidth_ - textGap, textRc.left + textWidth_);
+        // the key follows the candidate's own text, leaving a wider column's
+        // spare room after the key
+        int ownWidth = i < (int)itemTextWidths_.size() ? itemTextWidths_[i] : textWidth_;
+        textRc.right = min(itemRc.right - textMargin_ - selKeyWidth_ - textGap, textRc.left + ownWidth);
         keyRc.left = textRc.right + textGap;
         keyRc.right = min(itemRc.right - textMargin_, keyRc.left + selKeyWidth_);
     }
@@ -1354,7 +1405,7 @@ void CandidateWindow::itemRect(int i, RECT& rect) {
     row = i / columnsPerRow;
     col = i % columnsPerRow;
     int extraItemPadding = modernCandidateExtraWidth(keyStyle_, textMargin_);
-    rect.left = margin_ + col * (selKeyWidth_ + textWidth_ + colSpacing_ + extraItemPadding);
+    rect.left = columnLeft(col);
 
     // header height was measured by the last recalculateSize(); content
     // changes always pass through it before items are hit-tested/painted
@@ -1366,8 +1417,22 @@ void CandidateWindow::itemRect(int i, RECT& rect) {
     int headerGap = headerHeight > 0 ? textMargin_ : 0;
     int rowHeight = modernCandidateRowHeight();
     rect.top = headerHeight + headerGap + row * (rowHeight + rowSpacing_);
-    rect.right = rect.left + (selKeyWidth_ + textWidth_ + extraItemPadding);
+    rect.right = rect.left + (selKeyWidth_ + columnTextWidth(col) + extraItemPadding);
     rect.bottom = rect.top + rowHeight;
+}
+
+int CandidateWindow::columnTextWidth(int col) const {
+    if (col >= 0 && col < (int)columnTextWidths_.size())
+        return columnTextWidths_[col];
+    return textWidth_;
+}
+
+int CandidateWindow::columnLeft(int col) const {
+    int extraItemPadding = modernCandidateExtraWidth(keyStyle_, textMargin_);
+    int left = margin_;
+    for (int c = 0; c < col; ++c)
+        left += selKeyWidth_ + columnTextWidth(c) + extraItemPadding + colSpacing_;
+    return left;
 }
 
 
