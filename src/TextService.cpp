@@ -457,6 +457,10 @@ bool TextService::onKeyUp(KeyEvent& keyEvent, EditSession* session) {
 }
 
 // virtual
+void TextService::onCandidateClicked(int index) {
+}
+
+// virtual
 bool TextService::onPreservedKey(const GUID& guid) {
     return false;
 }
