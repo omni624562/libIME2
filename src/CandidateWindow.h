@@ -298,9 +298,23 @@ public:
     // onPaint() uses it with the BeginPaint DC; tests use it with a memory DC.
     void paint(HDC hDC, const RECT& clientRect);
 
+    // the item at a client-area point, -1 when there is none (header, gaps, or
+    // a message shown instead of the items)
+    int itemAt(POINT pt);
+
 protected:
     LRESULT wndProc(UINT msg, WPARAM wp , LPARAM lp);
     void onPaint(WPARAM wp, LPARAM lp);
+    // a click picks the item under the mouse; the window is not dragged (it
+    // follows the caret, so it jumped back on the next update)
+    void onLButtonDown(WPARAM wp, LPARAM lp);
+    void onLButtonUp(WPARAM wp, LPARAM lp);
+    int messageTextIndent() const;
+    // height of message_ wrapped to width, in the font selected into hDC
+    int messageTextHeight(HDC hDC, int width) const;
+    // foreground faded into background by percent, but never below the WCAG AA
+    // contrast (4.5:1) while a stronger mix or strongest can reach it
+    COLORREF mutedText(COLORREF color, COLORREF background, int percent, COLORREF strongest) const;
     void paintItem(HDC hDC, int i, int x, int y);
     void itemRect(int i, RECT& rect);
     // text width of column col (all columns share textWidth_ unless
@@ -337,6 +351,7 @@ private:
     CandidateAccessibility accessibility_;
 
     BOOL shown_;
+    int pressedItem_; // the item the left button went down on, or -1
 
     int selKeyWidth_;
     int textWidth_;

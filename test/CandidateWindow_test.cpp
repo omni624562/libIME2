@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <string>
@@ -314,6 +315,79 @@ static int listWidth(HFONT font, int minCellChars, std::initializer_list<const w
 
 // A short list is as wide as a full one: the window does not jump between
 // 3 and 6 candidates.
+double contrast(COLORREF a, COLORREF b) {
+    auto luminance = [](COLORREF c) {
+        auto channel = [](int v) {
+            double x = v / 255.0;
+            return x <= 0.03928 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * channel(GetRValue(c)) + 0.7152 * channel(GetGValue(c)) + 0.0722 * channel(GetBValue(c));
+    };
+    double la = luminance(a), lb = luminance(b);
+    return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+}
+
+// Same values as PIMEClient.cpp's light system theme.
+const Theme kLight = { RGB(247, 249, 252), RGB(203, 211, 223), RGB(28, 35, 48), RGB(101, 113, 135),
+                       RGB(37, 99, 235), RGB(37, 99, 235), RGB(255, 255, 255) };
+
+// The hint of what to do is at the end of a message ("... press Ctrl+Del"): it
+// must not be cut off when the message is wider than the window may get.
+TEST_F(CandidateWindowRenderTest, LongMessageWrapsInsteadOfBeingCutOff) {
+    for (int style = Ime::CandidateWindow::MessageStyleBadge; style <= Ime::CandidateWindow::MessageStyleDot; ++style) {
+        SCOPED_TRACE(style);
+        WindowPtr window = makeWindow(kSepiaDim, L"新酷音", L"");
+        window->setMessageStyle(style);
+        window->setMaxWidth(true, 320);
+        window->setMessage(L"短訊息");
+        Pixels one = render(*window);
+        window->setMessage(L"「今天好」是自訂詞，無法再降低詞頻；要刪除請按 Ctrl+Del");
+        Pixels two = render(*window);
+        EXPECT_LE(two.width, 320);
+        EXPECT_GE(two.height, one.height + 14);
+        // text in the last line too, clear of the bottom edge
+        EXPECT_GT(two.countOther({ two.at(two.width / 2, two.height - 8), kSepiaDim.panelBg }, two.height - 26, two.height - 10), 40u);
+        EXPECT_EQ(two.count(kSentinel), one.count(kSentinel));  // only the rounded corners
+        window->setMessage(L"短訊息");
+        EXPECT_EQ(render(*window).height, one.height);
+    }
+}
+
+TEST_F(CandidateWindowRenderTest, WordFirstKeysAreReadableInEveryTheme) {
+    for (const Theme& theme : { kLight, kSepiaDim, kGraphite }) {
+        WindowPtr window = makeWindow(theme, L"", L"");
+        window->setKeyStyle(Ime::CandidateWindow::KeyStyleWordFirst);
+        window->setUseCursor(false);
+        window->recalculateSize();
+        Pixels p = render(*window);
+        std::map<COLORREF, size_t> inks;
+        for (int y = 3; y < p.height - 3; ++y)
+            for (int x = 3; x < p.width - 3; ++x)
+                if (p.at(x, y) != theme.panelBg && p.at(x, y) != theme.panelBorder) ++inks[p.at(x, y)];
+        EXPECT_GE(inks.size(), 2u);  // the candidates and their keys
+        for (auto& ink : inks)
+            EXPECT_GE(contrast(ink.first, theme.panelBg), 4.5) << std::hex << ink.first;
+    }
+}
+
+TEST_F(CandidateWindowRenderTest, ItemAtFindsTheClickedCandidate) {
+    WindowPtr window = makeWindow(kSepiaDim, L"大易", L"1/2");
+    window->setCandPerRow(3);  // two rows
+    window->recalculateSize();
+    Pixels p = render(*window);
+    EXPECT_EQ(window->itemAt({ 10, 3 }), -1);  // the header
+    EXPECT_EQ(window->itemAt({ p.width - 1, p.height - 1 }), -1);
+    std::vector<int> seen;
+    for (int y = 0; y < p.height; ++y)
+        for (int x = 0; x < p.width; ++x) {
+            int item = window->itemAt({ x, y });
+            if (item >= 0 && std::find(seen.begin(), seen.end(), item) == seen.end()) seen.push_back(item);
+        }
+    EXPECT_EQ(seen, (std::vector<int>{ 0, 1, 2, 3, 4, 5 }));  // row by row, left to right
+    window->setMessage(L"訊息");  // shown instead of the candidates
+    EXPECT_EQ(window->itemAt({ p.width / 2, p.height / 2 }), -1);
+}
+
 TEST_F(CandidateWindowRenderTest, MinCellCharsKeepsTheWidthOfAFullRow) {
     int full = listWidth(font_, 1, { L"樣", L"麼", L"裡", L"就", L"般", L"兒" });
     EXPECT_EQ(listWidth(font_, 1, { L"可", L"事", L"哥" }), full);

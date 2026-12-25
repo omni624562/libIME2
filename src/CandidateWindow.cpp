@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 
 #include <tchar.h>
 #include <windows.h>
@@ -56,6 +57,19 @@ static int colorLuma(COLORREF color) {
 static int colorContrast(COLORREF a, COLORREF b) {
     int diff = colorLuma(a) - colorLuma(b);
     return diff < 0 ? -diff : diff;
+}
+
+// WCAG 2 contrast ratio, 1 to 21
+static double contrastRatio(COLORREF a, COLORREF b) {
+    auto luminance = [](COLORREF color) {
+        auto channel = [](int value) {
+            double c = value / 255.0;
+            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * channel(GetRValue(color)) + 0.7152 * channel(GetGValue(color)) + 0.0722 * channel(GetBValue(color));
+    };
+    double la = luminance(a), lb = luminance(b);
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05);
 }
 
 static COLORREF readableTextOnColor(COLORREF bg, COLORREF preferred, COLORREF alternate) {
@@ -131,7 +145,7 @@ static int modernCandidateKeyFontPercent(int keyStyle) {
     switch (keyStyle) {
     case CandidateWindow::KeyStyleWordFirst:
     case CandidateWindow::KeyStyleMicroTab:
-        return 72;
+        return 84;
     case CandidateWindow::KeyStyleWordAnchor:
         return 82;
     default:
@@ -174,6 +188,9 @@ static int modernCandidateExtraWidth(int keyStyle, int textMargin) {
     return textMargin * 2 + modernCandidateTextGap(keyStyle, textMargin) + modernCandidateWidthSafety(textMargin) + stylePadding;
 }
 
+// wraps at any CJK character and, for a word wider than the row, inside it
+static const UINT kMessageTextFormat = DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
+
 static int candidateMessageExtraWidth(int messageStyle, int textMargin, int itemHeight) {
     switch (messageStyle) {
     case CandidateWindow::MessageStyleBar:
@@ -207,6 +224,7 @@ CandidateWindow::CandidateWindow(TextService* service, EditSession* session):
     updatedFlags_(TF_CLUIE_DOCUMENTMGR | TF_CLUIE_COUNT | TF_CLUIE_SELECTION | TF_CLUIE_STRING | TF_CLUIE_PAGEINDEX | TF_CLUIE_CURRENTPAGE),
     accessibility_(this),
     shown_(false),
+    pressedItem_(-1),
     candPerRow_(1),
     effectiveCandPerRow_(1),
     textWidth_(0),
@@ -609,9 +627,6 @@ LRESULT CandidateWindow::wndProc(UINT msg, WPARAM wp , LPARAM lp) {
         case WM_LBUTTONDOWN:
             onLButtonDown(wp, lp);
             break;
-        case WM_MOUSEMOVE:
-            onMouseMove(wp, lp);
-            break;
         case WM_LBUTTONUP:
             onLButtonUp(wp, lp);
             break;
@@ -640,6 +655,42 @@ LRESULT CandidateWindow::wndProc(UINT msg, WPARAM wp , LPARAM lp) {
             return Window::wndProc(msg, wp, lp);
     }
     return 0;
+}
+
+int CandidateWindow::itemAt(POINT pt) {
+    if (!message_.empty())
+        return -1;
+    for (int i = 0, n = static_cast<int>(items_.size()); i < n; ++i) {
+        RECT rc;
+        itemRect(i, rc);
+        if (::PtInRect(&rc, pt))
+            return i;
+    }
+    return -1;
+}
+
+void CandidateWindow::onLButtonDown(WPARAM wp, LPARAM lp) {
+    POINTS pt = MAKEPOINTS(lp);
+    pressedItem_ = itemAt({ pt.x, pt.y });
+    ::SetCapture(hwnd_); // so that letting go outside the window is seen, and cancels
+}
+
+void CandidateWindow::onLButtonUp(WPARAM wp, LPARAM lp) {
+    if (::GetCapture() == hwnd_)
+        ::ReleaseCapture();
+    POINTS pt = MAKEPOINTS(lp);
+    int pressed = pressedItem_;
+    pressedItem_ = -1;
+    if (pressed < 0 || itemAt({ pt.x, pt.y }) != pressed || !textService_)
+        return;
+    // handling the click may replace this window: keep it alive until then
+    ComPtr<CandidateWindow> self(this);
+    try {
+        textService_->onCandidateClicked(pressed);
+    }
+    catch (...) {
+        // no C++ exception may leave a window procedure
+    }
 }
 
 void CandidateWindow::onPaint(WPARAM wp, LPARAM lp) {
@@ -796,7 +847,10 @@ void CandidateWindow::paint(HDC hDC, const RECT& clientRect) {
         COLORREF messageText = colorContrast(panelBg_, accent) >= 62 ? accent : textPrimary_;
         COLORREF messageBg = colorLuma(panelBg_) > 165 ? blend(panelBg_, accent, 8) : blend(panelBg_, accent, 13);
         RECT rowRect = messageRect;
-        rowRect.bottom = min(rowRect.bottom, rowRect.top + modernCandidateRowHeight());
+        int messageTextWidth = static_cast<int>(messageRect.right - messageRect.left) - messageTextIndent();
+        int textHeight = messageTextHeight(hDC, messageTextWidth);
+        // one line keeps the height of a candidate row; more lines grow it
+        rowRect.bottom = min(rowRect.bottom, rowRect.top + max(modernCandidateRowHeight(), textHeight + textMargin_ * 2));
 
         if (messageStyle_ == MessageStyleBadge) {
             HGDIOBJ oldBrush = ::SelectObject(hDC, cachedBrush(messageBg));
@@ -805,7 +859,7 @@ void CandidateWindow::paint(HDC hDC, const RECT& clientRect) {
             ::SelectObject(hDC, oldBrush);
             ::SelectObject(hDC, oldPen);
 
-            int badgeSize = min(static_cast<int>(rowRect.bottom - rowRect.top) - max(2, textMargin_ / 2), max(18, itemHeight_));
+            int badgeSize = min(modernCandidateRowHeight() - max(2, textMargin_ / 2), max(18, itemHeight_));
             RECT badgeRect = {
                 rowRect.left + textMargin_,
                 rowRect.top + ((rowRect.bottom - rowRect.top) - badgeSize) / 2,
@@ -821,7 +875,6 @@ void CandidateWindow::paint(HDC hDC, const RECT& clientRect) {
             COLORREF badgeText = (!highContrast_ && colorContrast(accent, highlightText_) >= 60) ? highlightText_ : panelBg_;
             ::SetTextColor(hDC, badgeText);
             ::DrawTextW(hDC, L"!", 1, &badgeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            messageRect.left = badgeRect.right + textMargin_;
         }
         else if (messageStyle_ == MessageStyleBar) {
             HGDIOBJ oldPen = ::SelectObject(hDC, cachedPen(accent, max(2, textMargin_ / 2)));
@@ -829,7 +882,6 @@ void CandidateWindow::paint(HDC hDC, const RECT& clientRect) {
             ::MoveToEx(hDC, barX, rowRect.top + max(3, textMargin_ / 2), NULL);
             ::LineTo(hDC, barX, rowRect.bottom - max(3, textMargin_ / 2));
             ::SelectObject(hDC, oldPen);
-            messageRect.left += max(10, textMargin_ * 2);
         }
         else {
             int dotSize = max(6, min(10, itemHeight_ / 2));
@@ -844,10 +896,11 @@ void CandidateWindow::paint(HDC hDC, const RECT& clientRect) {
             ::Ellipse(hDC, dotRect.left, dotRect.top, dotRect.right, dotRect.bottom);
             ::SelectObject(hDC, oldBrush);
             ::SelectObject(hDC, oldPen);
-            messageRect.left = dotRect.right + textMargin_;
         }
         ::SetTextColor(hDC, messageText);
-        ::DrawTextW(hDC, message_.c_str(), (int)message_.length(), &messageRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        messageRect.left += messageTextIndent();
+        messageRect.top = rowRect.top + max(0, (static_cast<int>(rowRect.bottom - rowRect.top) - textHeight) / 2);
+        ::DrawTextW(hDC, message_.c_str(), (int)message_.length(), &messageRect, kMessageTextFormat);
         ::SetBkMode(hDC, oldBkMode);
         ::SetTextColor(hDC, oldTextColor);
         SelectObject(hDC, oldFont);
@@ -949,12 +1002,10 @@ void CandidateWindow::recalculateSize() {
     }
 
     int messageWidth = 0;
-    int messageHeight = 0;
     if (!message_.empty()) {
         SIZE messageSize;
         ::GetTextExtentPoint32W(hDC, message_.c_str(), (int)message_.length(), &messageSize);
         messageWidth = messageSize.cx;
-        messageHeight = max(static_cast<int>(messageSize.cy), fontLineHeight);
     }
 
     minCellTextWidth_ = 0;
@@ -1006,11 +1057,10 @@ void CandidateWindow::recalculateSize() {
     effectiveCandPerRow_ = effectiveCandPerRow;
 
     if (!message_.empty()) {
-        int messageRowHeight = messageHeight + textMargin_ * 2;
         width = messageWidth + margin_ * 2 + textMargin_ * 2;
-        width += candidateMessageExtraWidth(messageStyle_, textMargin_, itemHeight_);
+        width += max(messageTextIndent(), candidateMessageExtraWidth(messageStyle_, textMargin_, itemHeight_));
         width = max(width, headerWidth + margin_ * 2);
-        height = topPadding + messageRowHeight + bottomPadding;
+        // the height follows below: the final width decides how the text wraps
     }
     else if(items_.empty()) {
         width = headerWidth > 0 ? headerWidth + margin_ * 2 : margin_ * 2;
@@ -1048,8 +1098,52 @@ void CandidateWindow::recalculateSize() {
         }
         width = stableWidthPx_;
     }
+    if (!message_.empty()) {
+        int messageTextWidth = width - (margin_ + textMargin_) * 2 - messageTextIndent();
+        HDC messageDC = ::GetWindowDC(hwnd());
+        HGDIOBJ oldMessageFont = ::SelectObject(messageDC, font_);
+        int messageRowHeight = max(modernRowHeight, messageTextHeight(messageDC, messageTextWidth) + textMargin_ * 2);
+        ::SelectObject(messageDC, oldMessageFont);
+        ::ReleaseDC(hwnd(), messageDC);
+        height = (headerHeight > 0 ? topPadding : margin_) + messageRowHeight + bottomPadding;
+    }
     resize(width, height);
     applyCandidateWindowRegion(hwnd_, width, height, borderRadius_);
+}
+
+// from the left edge of the message row to its text: the !, bar or dot
+int CandidateWindow::messageTextIndent() const {
+    switch (messageStyle_) {
+    case MessageStyleBar:
+        return max(10, textMargin_ * 2);
+    case MessageStyleDot:
+        return textMargin_ * 2 + max(6, min(10, itemHeight_ / 2));
+    default:
+        return textMargin_ * 2 + min(modernCandidateRowHeight() - max(2, textMargin_ / 2), max(18, itemHeight_));
+    }
+}
+
+int CandidateWindow::messageTextHeight(HDC hDC, int width) const {
+    RECT rc = { 0, 0, max(1, width), 0 };
+    ::DrawTextW(hDC, message_.c_str(), (int)message_.length(), &rc, kMessageTextFormat | DT_CALCRECT);
+    return static_cast<int>(rc.bottom - rc.top);
+}
+
+COLORREF CandidateWindow::mutedText(COLORREF color, COLORREF background, int percent, COLORREF strongest) const {
+    if (highContrast_)
+        return color;
+    for (; percent >= 0; percent -= 2) {
+        COLORREF mixed = blendColor(color, background, percent);
+        if (contrastRatio(mixed, background) >= 4.5)
+            return mixed;
+    }
+    // the theme's own color is too close to the background
+    for (int toStrongest = 10; toStrongest < 100; toStrongest += 10) {
+        COLORREF mixed = blendColor(color, strongest, toStrongest);
+        if (contrastRatio(mixed, background) >= 4.5)
+            return mixed;
+    }
+    return strongest;
 }
 
 void CandidateWindow::setMinCellChars(int chars) {
@@ -1206,7 +1300,7 @@ void CandidateWindow::paintItem(HDC hDC, int i,  int x, int y) {
     // high contrast: the system highlight colors, exactly
     COLORREF selectedBg = highContrast_ ? highlightBg_ : blend(panelBg_, highlightBg_, 28);
     COLORREF selectedFg = readableOn(selectedBg, highlightText_, textPrimary_);
-    COLORREF selectedMutedFg = blend(selectedFg, selectedBg, 18);
+    COLORREF selectedMutedFg = mutedText(selectedFg, selectedBg, 18, selectedFg);
     COLORREF selectedBadgeBg = blend(selectedBg, highlightBg_, colorLuma(panelBg_) > 165 ? 42 : 30);
     COLORREF selectedBadgeFg = readableOn(selectedBadgeBg, highlightText_, textPrimary_);
     COLORREF selectedBorder = highContrast_ ? highlightBg_ : colorContrast(selectedBg, highlightBorder_) >= 38
@@ -1256,13 +1350,13 @@ void CandidateWindow::paintItem(HDC hDC, int i,  int x, int y) {
         keyRc.right = min(itemRc.right - textMargin_, keyRc.left + selKeyWidth_);
     }
 
-    COLORREF keyColor = isSelected ? selectedFg : textSecondary_;
+    COLORREF keyColor = isSelected ? selectedFg : mutedText(textSecondary_, panelBg_, 0, textPrimary_);
     if (keyStyle_ == KeyStyleQuiet || keyStyle_ == KeyStyleWordAnchor)
-        keyColor = isSelected ? selectedMutedFg : blend(textSecondary_, panelBg_, 45);
+        keyColor = isSelected ? selectedMutedFg : mutedText(textSecondary_, panelBg_, 45, textPrimary_);
     else if (keyStyle_ == KeyStyleGlowKey)
-        keyColor = isSelected ? selectedFg : blend(textSecondary_, panelBg_, 30);
+        keyColor = isSelected ? selectedFg : mutedText(textSecondary_, panelBg_, 30, textPrimary_);
     else if (keyStyle_ == KeyStyleWordFirst)
-        keyColor = isSelected ? selectedMutedFg : blend(textSecondary_, panelBg_, 38);
+        keyColor = isSelected ? selectedMutedFg : mutedText(textSecondary_, panelBg_, 38, textPrimary_);
 
     int oldBkMode = ::SetBkMode(hDC, TRANSPARENT);
     COLORREF oldTextColor = ::SetTextColor(hDC, keyColor);

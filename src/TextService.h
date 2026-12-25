@@ -185,6 +185,9 @@ public:
 
     virtual bool onPreservedKey(const GUID& guid);
 
+    // called when the user clicks an item of the candidate window
+    virtual void onCandidateClicked(int index);
+
     // called when a language button or menu item is clicked
     virtual bool onCommand(UINT id, CommandType type);
 
